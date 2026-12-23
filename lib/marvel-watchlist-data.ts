@@ -50,21 +50,48 @@ export interface TierDef {
   label: string;
   /** max number of items allowed in this tier; undefined = unlimited */
   max?: number;
+  /** score (out of 10) given to the leftmost item in this tier — see tierScore() */
+  scoreTop: number;
+  /** score given to the rightmost item; equal to scoreTop for single-value tiers */
+  scoreBottom: number;
 }
 
 // Ordered best to worst. "best" is a single reserved slot for a favorite —
 // placing a second item there bumps the previous occupant back to Unranked.
 export const TIERS: TierDef[] = [
-  { key: "best", label: "BEST", max: 1 },
-  { key: "10-9", label: "10 – 9" },
-  { key: "8.5-7.5", label: "8.5 – 7.5" },
-  { key: "7-6", label: "7 – 6" },
-  { key: "5.5-4", label: "5.5 – 4" },
-  { key: "3.5-2", label: "3.5 – 2" },
-  { key: "1", label: "1" },
+  // "best" is worth 11/10 — a bonus above the top of the scale for someone's single favourite.
+  { key: "best", label: "BEST", max: 1, scoreTop: 11, scoreBottom: 11 },
+  { key: "10-9", label: "10 – 9", scoreTop: 10, scoreBottom: 9 },
+  { key: "8.5-7.5", label: "8.5 – 7.5", scoreTop: 8.5, scoreBottom: 7.5 },
+  { key: "7-6", label: "7 – 6", scoreTop: 7, scoreBottom: 6 },
+  { key: "5.5-4", label: "5.5 – 4", scoreTop: 5.5, scoreBottom: 4 },
+  { key: "3.5-2", label: "3.5 – 2", scoreTop: 3.5, scoreBottom: 2 },
+  { key: "1", label: "1", scoreTop: 1, scoreBottom: 1 },
 ];
 
 export const TIER_KEYS = TIERS.map((t) => t.key);
+
+const TIER_MAP: Record<string, TierDef> = Object.fromEntries(TIERS.map((t) => [t.key, t]));
+
+/**
+ * Converts a tier placement into a numeric score for the Statistics tab. The
+ * left-to-right order inside a tier is a ranking, so items are spread evenly
+ * across the tier's range: leftmost gets scoreTop, rightmost gets scoreBottom,
+ * and an item alone in its tier gets the midpoint. `index` is the item's
+ * 0-based position within the tier and `count` is how many items share it.
+ * Returns null for an unknown tier key.
+ */
+export function tierScore(tierKey: string, index: number, count: number): number | null {
+  const tier = TIER_MAP[tierKey];
+  if (!tier) return null;
+  if (count <= 1) return (tier.scoreTop + tier.scoreBottom) / 2;
+  return tier.scoreTop - (index / (count - 1)) * (tier.scoreTop - tier.scoreBottom);
+}
+
+// "skip" (not important) and "one-shot" (short bonus film) items never enter the
+// tier list, even once watched — they're not the kind of thing you rank against
+// full movies/seasons.
+export const isTierable = (item: WatchItem) => item.tag !== "skip" && item.tag !== "one-shot";
 
 /* ------------------------------------------------------------------ */
 /*  Universe metadata                                                  */
