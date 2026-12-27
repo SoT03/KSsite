@@ -25,20 +25,44 @@ export type SurveyQuestionKind =
   | "character-m"
   | "character-f"
   /** pick from this question's own `options` list */
-  | "options";
+  | "options"
+  /** pick up to `maxPicks` (unranked) from this question's own `options` list */
+  | "multi";
 
 export interface SurveyQuestion {
   id: string;
   label: string;
   kind: SurveyQuestionKind;
   options?: SurveyOption[];
-  /** lets people type their own answer when nothing in the list fits */
+  /** lets people type their own answer when nothing in the list fits (at most one per person on "multi") */
   allowCustom?: boolean;
+  /** "multi" only: how many options one person may pick */
+  maxPicks?: number;
+  /** show the watched title(s) each option comes from under it in the picker (quotes, moments) */
+  showSource?: boolean;
 }
 
 /** Answers typed by hand are stored with this prefix, e.g. "custom:Thunderstruck". */
 export const CUSTOM_PREFIX = "custom:";
 export const CUSTOM_MAX_LENGTH = 80;
+
+/** A "multi" answer is stored in the single SurveyAnswer.value as a JSON array of picks. */
+export const encodeMulti = (values: string[]): string => JSON.stringify(values);
+
+/**
+ * Reads a stored "multi" answer back. A value that isn't a JSON array is a single pick
+ * saved before the question became "multi", so it reads as a one-pick answer.
+ */
+export function decodeMulti(value: string): string[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed.filter((v): v is string => typeof v === "string");
+  } catch {
+    // Not JSON — fall through to the single-pick reading.
+  }
+  return [value];
+}
 
 const opt = (id: string, label: string, ...from: string[]): SurveyOption => ({ id, label, from });
 
@@ -70,6 +94,7 @@ export const SURVEY_QUESTIONS: SurveyQuestion[] = [
       opt("eddie-venom", "Eddie & Venom", "sony-verse-venom"),
       opt("charles-erik", "Charles & Erik", "fox-xmen-first-class", "fox-xmen"),
       opt("okoye-shuri", "Okoye & Shuri", "mcu-black-panther-1"),
+      opt("steve-yelena", "Steve & Yelena", "mcu-avengers-doomsday"),
     ],
   },
   {
@@ -212,6 +237,7 @@ export const SURVEY_QUESTIONS: SurveyQuestion[] = [
       opt("logan-jean", "Logan & Jean", "fox-xmen"),
       opt("wade-vanessa", "Wade & Vanessa", "fox-xmen-deadpool"),
       opt("agatha-rio", "Agatha & Rio", "mcu-agatha-all-along"),
+      opt("doom-valeria", "Doom & Valeria", "mcu-avengers-doomsday"),
     ],
   },
   {
@@ -272,6 +298,101 @@ export const SURVEY_QUESTIONS: SurveyQuestion[] = [
       opt("logan", "Logan", "fox-xmen-logan"),
       opt("charles", "Charles Xavier", "fox-xmen-logan"),
       opt("venom", "Venom", "sony-verse-venom-last-dance"),
+      opt("thor-doomsday", "Thor", "mcu-avengers-doomsday"),
+      opt("scott-doomsday", "Scott Lang", "mcu-avengers-doomsday"),
+      opt("cyclops-doomsday", "Cyclops", "mcu-avengers-doomsday"),
+      opt("nightcrawler-doomsday", "Nightcrawler", "mcu-avengers-doomsday"),
+      opt("beast-doomsday", "Beast", "mcu-avengers-doomsday"),
+      opt("charles-doomsday", "Profesor X (Doomsday)", "mcu-avengers-doomsday"),
+      opt("loki-doomsday", "Loki (Doomsday)", "mcu-avengers-doomsday"),
+    ],
+  },
+  {
+    id: "epic-moments",
+    label: "5 najbardziej epickich momentów",
+    kind: "multi",
+    maxPicks: 5,
+    allowCustom: true,
+    showSource: true,
+    options: [
+      // MCU
+      opt("avengers-circle", "Avengers w kręgu podczas bitwy o Nowy Jork", "mcu-avengers-1"),
+      opt("puny-god", "Hulk miażdży Lokiego: „Puny god”", "mcu-avengers-1"),
+      opt("elevator-fight", "Walka w windzie", "mcu-cap-america-winter-soldier"),
+      opt("dance-off", "Star-Lord wyzywa Ronana na taneczny pojedynek", "mcu-gotg-1"),
+      opt("mary-poppins", "Yondu: „Jestem Mary Poppins, y'all!”", "mcu-gotg-2"),
+      opt("airport-battle", "Bitwa na lotnisku", "mcu-cap-america-civil-war"),
+      opt("dormammu", "„Dormammu, przybyłem negocjować”", "mcu-doctor-strange-1"),
+      opt("immigrant-song-bridge", "Thor na moście przy Immigrant Song", "mcu-thor-ragnarok"),
+      opt("thor-wakanda", "Thor przybywa do Wakandy ze Stormbreakerem", "mcu-infinity-war"),
+      opt("the-snap", "Pstryknięcie Thanosa", "mcu-infinity-war"),
+      opt("trio-vs-thanos", "Kapitan, Thor i Iron Man kontra Thanos", "mcu-endgame"),
+      opt("cap-mjolnir", "Kapitan Ameryka podnosi Mjolnir", "mcu-endgame"),
+      opt("avengers-assemble", "Portale i „Avengers… assemble”", "mcu-endgame"),
+      opt("wanda-thanos", "Wanda kontra Thanos", "mcu-endgame"),
+      opt("i-am-iron-man", "„I am Iron Man” — pstryknięcie Tony'ego", "mcu-endgame"),
+      opt("bus-fight", "Walka w autobusie", "mcu-shang-chi"),
+      opt("three-spidermen", "Trzech Spider-Manów razem", "mcu-spiderman-no-way-home"),
+      opt("loki-throne", "Loki zasiada na końcu czasu", "mcu-loki-s2"),
+      opt("bye-bye-bye", "Deadpool rozwala TVA przy Bye Bye Bye", "mcu-deadpool-wolverine"),
+      // Avengers: Doomsday
+      opt("cyclops-visor", "Cyclops zdejmuje wizjer w ostatniej walce z Sentinelami", "mcu-avengers-doomsday"),
+      opt("magneto-invasion", "Magneto kończy inwazję mutantów w świecie Spider-Mana", "mcu-avengers-doomsday"),
+      opt("wolverine-spiderman", "Wolverine kontra Spider-Man (Tobey Maguire)", "mcu-avengers-doomsday"),
+      opt("steve-yelena-fight", "Steve kontra Yelena", "mcu-avengers-doomsday"),
+      opt("thor-vs-doom", "Thor staje do walki z Doomem", "mcu-avengers-doomsday"),
+      opt("doom-unmasked", "Doom zdejmuje maskę", "mcu-avengers-doomsday"),
+      opt("sentry-incursion", "Sentry powstrzymuje inkursję", "mcu-avengers-doomsday"),
+      opt("shang-chi-incursion", "Shang-Chi powstrzymuje inkursję", "mcu-avengers-doomsday"),
+      opt("battleworld", "Doom tworzy Battleworld", "mcu-avengers-doomsday"),
+      opt("tony-battleworld", "Tony z innego uniwersum ląduje na Battleworld", "mcu-avengers-doomsday"),
+      // Spider-Man, X-Men & Netflix
+      opt("train-stop", "Spider-Man zatrzymuje pociąg", "sony-spiderman-2"),
+      opt("nightcrawler-white-house", "Nightcrawler w Białym Domu", "fox-xmen-2"),
+      opt("magneto-submarine", "Magneto wyciąga łódź podwodną", "fox-xmen-first-class"),
+      opt("quicksilver-kitchen", "Quicksilver w kuchni Pentagonu", "fox-xmen-days-of-future-past"),
+      opt("hallway-fight", "Walka w korytarzu", "disney-extras-daredevil-s1"),
+    ],
+  },
+  {
+    id: "fav-quote",
+    label: "3 ulubione cytaty",
+    kind: "multi",
+    maxPicks: 3,
+    allowCustom: true,
+    showSource: true,
+    options: [
+      opt("i-am-iron-man", "„I am Iron Man.”", "mcu-iron-man-1", "mcu-endgame"),
+      opt("all-day", "„I can do this all day.”", "mcu-cap-america-1"),
+      opt("end-of-the-line", "„I'm with you 'til the end of the line.”", "mcu-cap-america-winter-soldier"),
+      opt("glorious-purpose", "„I am Loki of Asgard, and I am burdened with glorious purpose.”", "mcu-avengers-1"),
+      opt("genius-billionaire", "„Genius, billionaire, playboy, philanthropist.”", "mcu-avengers-1"),
+      opt("always-angry", "„That's my secret, Cap: I'm always angry.”", "mcu-avengers-1"),
+      opt("we-have-a-hulk", "„We have a Hulk.”", "mcu-avengers-1"),
+      opt("puny-god-quote", "„Puny god.”", "mcu-avengers-1"),
+      opt("on-your-left", "„On your left.”", "mcu-cap-america-winter-soldier"),
+      opt("i-am-groot", "„I am Groot.”", "mcu-gotg-1"),
+      opt("we-are-groot", "„We are Groot.”", "mcu-gotg-1"),
+      opt("mary-poppins-quote", "„I'm Mary Poppins, y'all!”", "mcu-gotg-2"),
+      opt("not-your-daddy", "„He may have been your father, boy, but he wasn't your daddy.”", "mcu-gotg-2"),
+      opt("dormammu-quote", "„Dormammu, I've come to bargain.”", "mcu-doctor-strange-1"),
+      opt("friend-from-work", "„He's a friend from work!”", "mcu-thor-ragnarok"),
+      opt("get-help", "„Get help!”", "mcu-thor-ragnarok"),
+      opt("wakanda-forever", "„Wakanda forever!”", "mcu-black-panther-1"),
+      opt("bury-me-in-the-ocean", "„Bury me in the ocean with my ancestors who jumped from the ships…”", "mcu-black-panther-1"),
+      opt("bring-me-thanos", "„Bring me Thanos!”", "mcu-infinity-war"),
+      opt("go-for-the-head", "„You should have gone for the head.”", "mcu-infinity-war"),
+      opt("dread-it", "„Dread it. Run from it. Destiny arrives all the same.”", "mcu-infinity-war"),
+      opt("perfectly-balanced", "„Perfectly balanced, as all things should be.”", "mcu-infinity-war"),
+      opt("dont-feel-so-good", "„Mr. Stark, I don't feel so good…”", "mcu-infinity-war"),
+      opt("i-am-inevitable", "„I am inevitable.”", "mcu-endgame"),
+      opt("love-you-3000", "„I love you 3000.”", "mcu-endgame"),
+      opt("whatever-it-takes", "„Whatever it takes.”", "mcu-endgame"),
+      opt("avengers-assemble-quote", "„Avengers… assemble.”", "mcu-endgame"),
+      opt("grief-is-love", "„What is grief, if not love persevering?”", "mcu-wandavision"),
+      opt("great-power", "„With great power comes great responsibility.”", "sony-spiderman-1", "mcu-spiderman-no-way-home"),
+      opt("maximum-effort", "„Maximum effort!”", "fox-xmen-deadpool"),
+      opt("so-this-is-what-it-feels-like", "„So this is what it feels like.”", "fox-xmen-logan"),
     ],
   },
 ];
