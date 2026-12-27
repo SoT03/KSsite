@@ -200,6 +200,7 @@ export const SURVEY_QUESTIONS: SurveyQuestion[] = [
       opt("peter-gwen", "Peter & Gwen", "sony-amazing-spiderman-1"),
       opt("quill-gamora", "Quill & Gamora", "mcu-gotg-1"),
       opt("thor-jane", "Thor & Jane", "mcu-thor-1"),
+      opt("thor-mjolnir", "Thor & Mjolnir", "mcu-thor-1"),
       opt("scott-hope", "Scott & Hope", "mcu-ant-man-1"),
       opt("tchalla-nakia", "T'Challa & Nakia", "mcu-black-panther-1"),
       opt("loki-sylvie", "Loki & Sylvie", "mcu-loki-s1"),

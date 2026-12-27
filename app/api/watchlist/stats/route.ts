@@ -6,6 +6,7 @@ import { verifyToken } from '@/lib/auth'
 import { ITEM_MAP, isTierable, tierScore } from '@/lib/marvel-watchlist-data'
 
 interface Vote {
+  userId: string
   name: string
   mine: boolean
   tier: string
@@ -51,7 +52,7 @@ export async function GET(request: NextRequest) {
         const score = tierScore(row.tier!, index, lane.length)
         if (score === null) return
         const votes = votesByItem.get(row.itemId) ?? []
-        votes.push({ name: row.user.name, mine: row.userId === payload.userId, tier: row.tier!, score })
+        votes.push({ userId: row.userId, name: row.user.name, mine: row.userId === payload.userId, tier: row.tier!, score })
         votesByItem.set(row.itemId, votes)
       })
     }

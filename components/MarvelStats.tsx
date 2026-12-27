@@ -6,17 +6,20 @@ import { IconDeviceTv, IconLock, IconMovie } from "@tabler/icons-react";
 import { ITEM_MAP, TIERS } from "@/lib/marvel-watchlist-data";
 
 const ICON_STYLE = { width: "1em", height: "1em" } as const;
-type MediaType = "movie" | "tv";
 
-// listSize = how many go in each of the best/worst lists. minVotes = how many people's
-// ratings an item needs to be ranked: movies need 2, so one person's placement can't
-// decide a movie's spot alone; series are watched less, so one rating is enough.
-const RANKINGS: Record<MediaType, { listSize: number; minVotes: number }> = {
-  movie: { listSize: 10, minVotes: 2 },
-  tv: { listSize: 3, minVotes: 1 },
-};
+type MediaType = "movie" | "tv";
+type Mode = "ranking" | "disagree";
+
+// How many people's ratings an item needs to be ranked: movies need 2, so one person's
+// placement can't decide a movie's spot alone; series are watched less, so one is enough.
+// Items below the minimum still show, greyed out, in a "waiting" section under the ranking.
+const MIN_VOTES: Record<MediaType, number> = { movie: 2, tv: 1 };
+// How many items at each end of the ranking get the best/worst highlight.
+const HIGHLIGHT = 3;
+const MEDALS = ["🥇", "🥈", "🥉"];
 
 interface Vote {
+  userId: string;
   name: string;
   mine: boolean;
   tier: string;
@@ -44,28 +47,46 @@ const ratingsWord = (n: number) =>
   n === 1 ? "ocena" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "oceny" : "ocen";
 
 const bestCount = (s: ItemStat) => s.votes.filter((v) => v.tier === "best").length;
+const title = (s: ItemStat) => ITEM_MAP[s.itemId].title;
+// Gap between the highest and lowest score anyone gave — the "Różnice" mode sorts by this.
+const spread = (s: ItemStat) => Math.max(...s.votes.map((v) => v.score)) - Math.min(...s.votes.map((v) => v.score));
 
-function rankLists(stats: ItemStat[], mediaType: MediaType) {
-  const { listSize, minVotes } = RANKINGS[mediaType];
-  const eligible = stats.filter((s) => ITEM_MAP[s.itemId]?.mediaType === mediaType && s.votes.length >= minVotes);
-  const title = (s: ItemStat) => ITEM_MAP[s.itemId].title;
+// Drops the votes of excluded people and recomputes each average from whoever is left.
+// Each remaining vote keeps its score — it depends only on that person's own board.
+function withoutExcluded(stats: ItemStat[], excluded: Set<string>): ItemStat[] {
+  if (excluded.size === 0) return stats;
+  return stats.flatMap((s) => {
+    const votes = s.votes.filter((v) => !excluded.has(v.userId));
+    if (votes.length === 0) return [];
+    return [{ ...s, votes, average: votes.reduce((sum, v) => sum + v.score, 0) / votes.length }];
+  });
+}
+
+// minVotes is capped at the number of people still included, so with one person selected
+// the ranking shows just their own list instead of nothing.
+function buildLists(stats: ItemStat[], mediaType: MediaType, includedCount: number) {
+  const ofType = stats.filter((s) => ITEM_MAP[s.itemId]?.mediaType === mediaType);
+  const min = Math.min(MIN_VOTES[mediaType], Math.max(includedCount, 1));
   // Ties: more ratings first (a more trusted average), then more BEST picks, then title.
-  const top = [...eligible]
-    .sort((a, b) => b.average - a.average || b.votes.length - a.votes.length || bestCount(b) - bestCount(a) || title(a).localeCompare(title(b)))
-    .slice(0, listSize);
-  const topIds = new Set(top.map((s) => s.itemId));
-  // With only a handful of ranked items, keep an item out of both lists at once.
-  const worst = eligible
-    .filter((s) => !topIds.has(s.itemId))
-    .sort((a, b) => a.average - b.average || b.votes.length - a.votes.length || title(a).localeCompare(title(b)))
-    .slice(0, listSize);
-  return { top, worst };
+  const ranked = ofType
+    .filter((s) => s.votes.length >= min)
+    .sort((a, b) => b.average - a.average || b.votes.length - a.votes.length || bestCount(b) - bestCount(a) || title(a).localeCompare(title(b)));
+  const waiting = ofType.filter((s) => s.votes.length < min).sort((a, b) => b.average - a.average || title(a).localeCompare(title(b)));
+  // Disagreement needs at least two opinions; ties go to the higher-rated item.
+  const disagree = ofType
+    .filter((s) => s.votes.length >= 2)
+    .sort((a, b) => spread(b) - spread(a) || b.average - a.average || title(a).localeCompare(title(b)));
+  return { ranked, waiting, disagree };
 }
 
 export default function MarvelStats({ watched, posters }: Props) {
   const [stats, setStats] = useState<ItemStat[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [media, setMedia] = useState<MediaType>("movie");
+  const [mode, setMode] = useState<Mode>("ranking");
+  // userIds left out of the averages; local to this visit.
+  const [excluded, setExcluded] = useState<Set<string>>(() => new Set());
 
   // Fetched each time the tab opens, so it reflects the latest tier-list edits.
   useEffect(() => {
@@ -86,17 +107,43 @@ export default function MarvelStats({ watched, posters }: Props) {
     };
   }, []);
 
-  const movies = useMemo(() => rankLists(stats, "movie"), [stats]);
-  const series = useMemo(() => rankLists(stats, "tv"), [stats]);
+  // Everyone who has ranked anything, for the include/exclude buttons; you first, then by name.
+  const people = useMemo(() => {
+    const byId = new Map<string, { userId: string; name: string; mine: boolean }>();
+    for (const s of stats) for (const v of s.votes) byId.set(v.userId, { userId: v.userId, name: v.name, mine: v.mine });
+    return [...byId.values()].sort((a, b) => Number(b.mine) - Number(a.mine) || a.name.localeCompare(b.name));
+  }, [stats]);
+  const includedCount = people.filter((p) => !excluded.has(p.userId)).length;
+  const minVotes = Math.min(MIN_VOTES[media], Math.max(includedCount, 1));
 
-  const renderRow = (s: ItemStat, rank: number) => {
+  const lists = useMemo(
+    () => buildLists(withoutExcluded(stats, excluded), media, includedCount),
+    [stats, excluded, media, includedCount]
+  );
+
+  const togglePerson = (userId: string) => {
+    setExcluded((prev) => {
+      const next = new Set(prev);
+      if (next.has(userId)) next.delete(userId);
+      // Keep at least one person in, otherwise every list would be empty.
+      else if (includedCount > 1) next.add(userId);
+      return next;
+    });
+  };
+
+  type Variant = "top" | "bottom" | "plain" | "waiting";
+
+  const renderRow = (s: ItemStat, rank: number | null, variant: Variant) => {
     const item = ITEM_MAP[s.itemId];
     // Titles the viewer hasn't watched yet are spoilers — keep the spot and score, hide the rest.
     const unlocked = watched.has(s.itemId);
     const poster = unlocked ? posters[s.itemId] : undefined;
+    const showGap = mode === "disagree";
+    const high = Math.max(...s.votes.map((v) => v.score));
+    const low = Math.min(...s.votes.map((v) => v.score));
     return (
-      <div key={s.itemId} className={`mmst-row${unlocked ? "" : " mmst-row--hidden"}`}>
-        <span className="mmst-rank">{rank}</span>
+      <div key={s.itemId} className={`mmst-row mmst-row--${variant}${unlocked ? "" : " mmst-row--hidden"}`}>
+        <span className="mmst-rank">{rank === null ? "–" : variant === "top" && !showGap ? MEDALS[rank - 1] : rank}</span>
         <span className="mmst-thumb">
           {poster ? (
             <Image src={poster} alt="" fill sizes="40px" className="mmst-thumb-img" unoptimized />
@@ -109,48 +156,157 @@ export default function MarvelStats({ watched, posters }: Props) {
         <div className="mmst-body">
           <span className="mmst-title">{unlocked ? item.title : "Ukryte — jeszcze tego nie obejrzałeś/aś"}</span>
           <div className="mmst-votes">
-            {s.votes.map((v) => (
-              <span
-                key={v.name}
-                className={`mmst-vote${v.mine ? " mmst-vote--mine" : ""}${v.tier === "best" ? " mmst-vote--best" : ""}`}
-                title={`Tier: ${TIER_LABEL[v.tier] ?? v.tier}`}
-              >
-                {v.name}: {formatScore(v.score)}
-              </span>
-            ))}
+            {s.votes.map((v) => {
+              // In "Różnice" mode, mark who liked it most and least.
+              const side = showGap && high !== low ? (v.score === high ? " mmst-vote--high" : v.score === low ? " mmst-vote--low" : "") : "";
+              return (
+                <span
+                  key={v.userId}
+                  className={`mmst-vote${v.mine ? " mmst-vote--mine" : ""}${v.tier === "best" ? " mmst-vote--best" : ""}${side}`}
+                  title={`Tier: ${TIER_LABEL[v.tier] ?? v.tier}`}
+                >
+                  {v.name}: {formatScore(v.score)}
+                </span>
+              );
+            })}
           </div>
         </div>
         <div className="mmst-score">
-          <span className="mmst-score-value">{formatScore(s.average)}</span>
-          <span className="mmst-score-sub">
-            {s.votes.length} {ratingsWord(s.votes.length)}
-          </span>
+          {showGap ? (
+            <>
+              <span className="mmst-score-value mmst-score-value--gap">±{formatScore(spread(s))}</span>
+              <span className="mmst-score-sub">średnia {formatScore(s.average)}</span>
+            </>
+          ) : (
+            <>
+              <span className="mmst-score-value">{formatScore(s.average)}</span>
+              <span className="mmst-score-sub">
+                {s.votes.length} {ratingsWord(s.votes.length)}
+              </span>
+            </>
+          )}
         </div>
       </div>
     );
   };
 
-  const renderList = (heading: string, list: ItemStat[], modifier: "top" | "worst", emptyText: string) => (
-    <div className={`mmw-phase-block mmst-list mmst-list--${modifier}`}>
-      <h4 className="mmw-phase-title">{heading}</h4>
-      {list.length === 0 ? <p className="mmst-note">{emptyText}</p> : list.map((s, i) => renderRow(s, i + 1))}
-    </div>
+  // Top HIGHLIGHT get medals, bottom HIGHLIGHT go red; with a short list the top wins any overlap.
+  const variantAt = (index: number, total: number): Variant =>
+    index < HIGHLIGHT ? "top" : index >= total - HIGHLIGHT ? "bottom" : "plain";
+
+  const mediaWord = media === "movie" ? "filmów" : "seriali";
+
+  const renderRanking = () => (
+    <>
+      <div className="mmw-phase-block mmst-list">
+        <h4 className="mmw-phase-title">
+          {media === "movie" ? "🎬 Ranking filmów" : "📺 Ranking seriali"}
+          <span className="mmst-count">{lists.ranked.length}</span>
+        </h4>
+        {lists.ranked.length === 0 ? (
+          <p className="mmst-note">
+            {minVotes > 1
+              ? `Żaden film nie ma jeszcze ocen od co najmniej ${minVotes} osób.`
+              : `Nikt jeszcze nie ułożył ${mediaWord} w tier liście.`}
+          </p>
+        ) : (
+          lists.ranked.map((s, i) => renderRow(s, i + 1, variantAt(i, lists.ranked.length)))
+        )}
+      </div>
+      {lists.waiting.length > 0 && (
+        <details className="mmw-phase-block mmst-waiting">
+          <summary className="mmst-waiting-summary">
+            ⏳ Czekają na więcej ocen <span className="mmst-count">{lists.waiting.length}</span>
+          </summary>
+          <p className="mmst-note">
+            Te tytuły mają mniej niż {minVotes} oceny, więc nie wchodzą jeszcze do rankingu.
+          </p>
+          {lists.waiting.map((s) => renderRow(s, null, "waiting"))}
+        </details>
+      )}
+    </>
   );
 
-  const movieSize = RANKINGS.movie.listSize;
-  const seriesSize = RANKINGS.tv.listSize;
-  const movieEmpty = `Za mało filmów z ocenami od co najmniej ${RANKINGS.movie.minVotes} osób.`;
-  const seriesEmpty = "Za mało ocenionych seriali.";
+  const renderDisagree = () => (
+    <div className="mmw-phase-block mmst-list">
+      <h4 className="mmw-phase-title">
+        ⚔️ Największe różnice zdań
+        <span className="mmst-count">{lists.disagree.length}</span>
+      </h4>
+      <p className="mmst-note">Tytuły, przy których wasze oceny najbardziej się rozjeżdżają. Liczba po prawej to różnica między najwyższą a najniższą oceną.</p>
+      {lists.disagree.length === 0 ? (
+        <p className="mmst-note">
+          {includedCount < 2 ? "Zaznacz co najmniej 2 osoby, żeby porównać oceny." : `Brak ${mediaWord} ocenionych przez co najmniej 2 osoby.`}
+        </p>
+      ) : (
+        lists.disagree.map((s, i) => renderRow(s, i + 1, "plain"))
+      )}
+    </div>
+  );
 
   return (
     <div className="mmst-root">
       <style>{CSS}</style>
-      <div className="mmw-phase-block">
-        <h4 className="mmw-phase-title">Statystyki</h4>
+      <div className="mmw-phase-block mmst-header">
+        <div className="mmst-header-top">
+          <h4 className="mmw-phase-title">Statystyki</h4>
+          <div className="mmst-toggles">
+            <div className="mmst-toggle" role="tablist" aria-label="Rodzaj">
+              {(["movie", "tv"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="tab"
+                  aria-selected={media === m}
+                  className={`mmst-toggle-btn${media === m ? " mmst-toggle-btn--active" : ""}`}
+                  onClick={() => setMedia(m)}
+                >
+                  {m === "movie" ? "Filmy" : "Seriale"}
+                </button>
+              ))}
+            </div>
+            <div className="mmst-toggle" role="tablist" aria-label="Widok">
+              {(["ranking", "disagree"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === m}
+                  className={`mmst-toggle-btn${mode === m ? " mmst-toggle-btn--active" : ""}`}
+                  onClick={() => setMode(m)}
+                >
+                  {m === "ranking" ? "Ranking" : "Różnice"}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        {people.length > 1 && (
+          <div className="mmst-people">
+            <span className="mmst-people-label">Kto się liczy:</span>
+            {people.map((p) => {
+              const included = !excluded.has(p.userId);
+              return (
+                <button
+                  key={p.userId}
+                  type="button"
+                  aria-pressed={included}
+                  className={`mmst-person${included ? " mmst-person--on" : ""}`}
+                  onClick={() => togglePerson(p.userId)}
+                  disabled={included && includedCount <= 1}
+                  title={included ? "Kliknij, żeby wykluczyć z rankingu" : "Kliknij, żeby przywrócić do rankingu"}
+                >
+                  {included ? "✓ " : ""}
+                  {p.mine ? `${p.name} (Ty)` : p.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <p className="mmst-note">
-          Średnia z tier list wszystkich osób. Każdy tier to przedział ocen, a kolejność w tierze się liczy: pierwszy od
-          lewej dostaje górę przedziału, ostatni dół, reszta rozkłada się równo. BEST = 11/10. Filmy muszą mieć
-          oceny od co najmniej {RANKINGS.movie.minVotes} osób, serialom wystarczy {RANKINGS.tv.minVotes}.
+          Średnia z tier list zaznaczonych osób. Każdy tier to przedział ocen, a kolejność w tierze się liczy: pierwszy od
+          lewej dostaje górę przedziału, ostatni dół, reszta rozkłada się równo. BEST = 11/10. Filmy muszą mieć oceny od
+          co najmniej {MIN_VOTES.movie} osób, serialom wystarczy {MIN_VOTES.tv}.
         </p>
       </div>
 
@@ -160,13 +316,10 @@ export default function MarvelStats({ watched, posters }: Props) {
         <p className="mmst-empty">Nie udało się wczytać statystyk — odśwież stronę.</p>
       ) : stats.length === 0 ? (
         <p className="mmst-empty">Nikt jeszcze nie ułożył niczego w tier liście.</p>
+      ) : mode === "ranking" ? (
+        renderRanking()
       ) : (
-        <>
-          {renderList(`🏆 Top ${movieSize} filmów`, movies.top, "top", movieEmpty)}
-          {renderList(`💀 ${movieSize} najgorszych filmów`, movies.worst, "worst", movieEmpty)}
-          {renderList(`📺 Top ${seriesSize} seriale`, series.top, "top", seriesEmpty)}
-          {renderList(`🥱 ${seriesSize} najgorsze seriale`, series.worst, "worst", seriesEmpty)}
-        </>
+        renderDisagree()
       )}
     </div>
   );
@@ -221,8 +374,21 @@ const CSS = `
   color: var(--mmw-text-secondary);
 }
 
-.mmst-list--top .mmst-row:nth-of-type(1) .mmst-rank {
-  color: var(--mmw-text-warning);
+.mmst-row--bottom .mmst-rank,
+.mmst-row--bottom .mmst-score-value {
+  color: var(--mmw-text-danger);
+}
+
+.mmst-row--top .mmst-score-value {
+  color: var(--mmw-text-success);
+}
+
+.mmst-row--top .mmst-rank {
+  font-size: 1.15rem;
+}
+
+.mmst-row--waiting {
+  opacity: 0.55;
 }
 
 .mmst-thumb {
@@ -299,12 +465,118 @@ const CSS = `
   font-variant-numeric: tabular-nums;
 }
 
-.mmst-list--top .mmst-score-value {
-  color: var(--mmw-text-success);
+.mmst-score-value--gap {
+  color: var(--mmw-text-warning);
 }
 
-.mmst-list--worst .mmst-score-value {
+.mmst-vote--high {
+  color: var(--mmw-text-success);
+  border-color: var(--mmw-text-success);
+}
+
+.mmst-vote--low {
   color: var(--mmw-text-danger);
+  border-color: var(--mmw-text-danger);
+}
+
+.mmst-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.mmst-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.mmst-toggles {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.mmst-toggle {
+  display: inline-flex;
+  background: var(--mmw-surface-2);
+  border: 0.5px solid var(--mmw-border);
+  border-radius: 999px;
+  padding: 0.2rem;
+}
+
+.mmst-toggle-btn {
+  border: none;
+  background: none;
+  color: var(--mmw-text-secondary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.mmst-toggle-btn--active {
+  background: var(--mmw-fill-accent);
+  color: #fff;
+}
+
+.mmst-people {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.mmst-people-label {
+  font-size: 0.75rem;
+  color: var(--mmw-text-secondary);
+  margin-right: 0.15rem;
+}
+
+.mmst-person {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  border: 0.5px dashed var(--mmw-border);
+  background: none;
+  color: var(--mmw-text-secondary);
+  text-decoration: line-through;
+  cursor: pointer;
+}
+
+.mmst-person--on {
+  border-style: solid;
+  border-color: var(--mmw-fill-accent);
+  background: var(--mmw-surface-2);
+  color: var(--mmw-text-primary);
+  text-decoration: none;
+}
+
+.mmst-person:disabled {
+  cursor: not-allowed;
+  opacity: 0.8;
+}
+
+.mmst-count {
+  margin-left: 0.45rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--mmw-text-secondary);
+}
+
+.mmst-waiting-summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  font-weight: 600;
+  margin-bottom: 0.4rem;
+}
+
+.mmst-waiting[open] .mmst-waiting-summary {
+  margin-bottom: 0.5rem;
 }
 
 .mmst-score-sub {
