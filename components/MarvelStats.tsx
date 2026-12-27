@@ -32,6 +32,13 @@ interface ItemStat {
   votes: Vote[];
 }
 
+// The ranking as of the last 2-week update; the live ranking's +/- arrows compare against it.
+interface Snapshot {
+  takenAt: string;
+  nextAt: string;
+  items: ItemStat[];
+}
+
 interface Props {
   watched: Set<string>;
   posters: Record<string, string>;
@@ -79,8 +86,20 @@ function buildLists(stats: ItemStat[], mediaType: MediaType, includedCount: numb
   return { ranked, waiting, disagree };
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const formatDate = (iso: string) => new Date(iso).toLocaleDateString("pl-PL", { day: "2-digit", month: "2-digit" });
+
+// HLTV-style movement since the last update: positive = climbed.
+function Movement({ delta }: { delta: number }) {
+  if (delta === 0) return <span className="mmst-move">–</span>;
+  return <span className={`mmst-move ${delta > 0 ? "mmst-move--up" : "mmst-move--down"}`}>{delta > 0 ? `+${delta}` : delta}</span>;
+}
+
 export default function MarvelStats({ watched, posters }: Props) {
   const [stats, setStats] = useState<ItemStat[]>([]);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  // Days until the next update, worked out once when the data arrives (not during render).
+  const [daysToUpdate, setDaysToUpdate] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [media, setMedia] = useState<MediaType>("movie");
@@ -94,7 +113,12 @@ export default function MarvelStats({ watched, posters }: Props) {
     fetch("/api/watchlist/stats")
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
       .then((data) => {
-        if (!cancelled) setStats(data.items ?? []);
+        if (cancelled) return;
+        setStats(data.items ?? []);
+        setSnapshot(data.snapshot ?? null);
+        if (data.snapshot) {
+          setDaysToUpdate(Math.max(0, Math.ceil((new Date(data.snapshot.nextAt).getTime() - Date.now()) / DAY_MS)));
+        }
       })
       .catch(() => {
         if (!cancelled) setFailed(true);
@@ -121,6 +145,23 @@ export default function MarvelStats({ watched, posters }: Props) {
     [stats, excluded, media, includedCount]
   );
 
+  // Re-rank the last update with today's filters (same people excluded, same media type), so an
+  // arrow only reflects how the tier lists changed — not a filter you just toggled.
+  const previousRank = useMemo(() => {
+    if (!snapshot) return null;
+    const prev = buildLists(withoutExcluded(snapshot.items, excluded), media, includedCount).ranked;
+    return new Map(prev.map((s, i) => [s.itemId, i]));
+  }, [snapshot, excluded, media, includedCount]);
+
+  // undefined = no snapshot to compare with (no arrow at all). An item that wasn't ranked at
+  // the last update counts as having come from just below the bottom of today's list: with
+  // 49 ranked movies, a newcomer at #15 shows +35 (from #50).
+  const movementOf = (itemId: string, index: number, total: number): number | undefined => {
+    if (!previousRank) return undefined;
+    const before = previousRank.get(itemId) ?? total;
+    return before - index;
+  };
+
   const togglePerson = (userId: string) => {
     setExcluded((prev) => {
       const next = new Set(prev);
@@ -133,7 +174,7 @@ export default function MarvelStats({ watched, posters }: Props) {
 
   type Variant = "top" | "bottom" | "plain" | "waiting";
 
-  const renderRow = (s: ItemStat, rank: number | null, variant: Variant) => {
+  const renderRow = (s: ItemStat, rank: number | null, variant: Variant, movement?: number) => {
     const item = ITEM_MAP[s.itemId];
     // Titles the viewer hasn't watched yet are spoilers — keep the spot and score, hide the rest.
     const unlocked = watched.has(s.itemId);
@@ -186,6 +227,7 @@ export default function MarvelStats({ watched, posters }: Props) {
             </>
           )}
         </div>
+        {movement !== undefined && <Movement delta={movement} />}
       </div>
     );
   };
@@ -203,6 +245,12 @@ export default function MarvelStats({ watched, posters }: Props) {
           {media === "movie" ? "🎬 Ranking filmów" : "📺 Ranking seriali"}
           <span className="mmst-count">{lists.ranked.length}</span>
         </h4>
+        {snapshot && (
+          <p className="mmst-note mmst-update">
+            Zmiany pozycji względem aktualizacji z {formatDate(snapshot.takenAt)} · następna{" "}
+            {daysToUpdate <= 0 ? "przy następnym wejściu" : `za ${daysToUpdate} ${daysToUpdate === 1 ? "dzień" : "dni"}`}
+          </p>
+        )}
         {lists.ranked.length === 0 ? (
           <p className="mmst-note">
             {minVotes > 1
@@ -210,7 +258,7 @@ export default function MarvelStats({ watched, posters }: Props) {
               : `Nikt jeszcze nie ułożył ${mediaWord} w tier liście.`}
           </p>
         ) : (
-          lists.ranked.map((s, i) => renderRow(s, i + 1, variantAt(i, lists.ranked.length)))
+          lists.ranked.map((s, i) => renderRow(s, i + 1, variantAt(i, lists.ranked.length), movementOf(s.itemId, i, lists.ranked.length)))
         )}
       </div>
       {lists.waiting.length > 0 && (
@@ -577,6 +625,27 @@ const CSS = `
 
 .mmst-waiting[open] .mmst-waiting-summary {
   margin-bottom: 0.5rem;
+}
+
+.mmst-update {
+  margin-bottom: 0.2rem;
+}
+
+.mmst-move {
+  flex: 0 0 2.3rem;
+  text-align: right;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--mmw-text-secondary);
+}
+
+.mmst-move--up {
+  color: var(--mmw-text-success);
+}
+
+.mmst-move--down {
+  color: var(--mmw-text-danger);
 }
 
 .mmst-score-sub {

@@ -13,6 +13,45 @@ interface Vote {
   score: number
 }
 
+// What a RankingSnapshot stores: just enough to re-rank it the same way as the live data.
+interface SnapshotItem {
+  itemId: string
+  votes: { userId: string; tier: string; score: number }[]
+}
+
+// The "update" cadence, HLTV-style: the ranking itself stays live, but the +/- movement
+// arrows compare against the most recent snapshot, and a new one is taken every 2 weeks.
+const SNAPSHOT_INTERVAL_MS = 14 * 24 * 60 * 60 * 1000
+
+const isSnapshotItems = (data: unknown): data is SnapshotItem[] =>
+  Array.isArray(data) && data.every((d) => typeof d?.itemId === 'string' && Array.isArray(d?.votes))
+
+// Returns the latest snapshot, first taking a new one from `current` if the latest is 2+
+// weeks old (or there is none yet). Taken lazily on read, so it needs no cron job. Any
+// failure — e.g. the RankingSnapshot migration not applied yet — just means no arrows.
+async function latestSnapshot(current: SnapshotItem[]) {
+  try {
+    let latest = await prisma.rankingSnapshot.findFirst({ orderBy: { takenAt: 'desc' } })
+    if (!latest || Date.now() - latest.takenAt.getTime() >= SNAPSHOT_INTERVAL_MS) {
+      latest = await prisma.rankingSnapshot.create({ data: { data: current as unknown as object } })
+    }
+    if (!isSnapshotItems(latest.data)) return null
+    return {
+      takenAt: latest.takenAt.toISOString(),
+      nextAt: new Date(latest.takenAt.getTime() + SNAPSHOT_INTERVAL_MS).toISOString(),
+      items: latest.data.map((d) => ({
+        itemId: d.itemId,
+        average: d.votes.reduce((sum, v) => sum + v.score, 0) / Math.max(d.votes.length, 1),
+        // name/mine aren't stored — the client only uses userId, tier and score to re-rank.
+        votes: d.votes.map((v) => ({ ...v, name: '', mine: false })),
+      })),
+    }
+  } catch (error) {
+    console.error('GET /api/watchlist/stats snapshot error:', error)
+    return null
+  }
+}
+
 // Every user's tier placements turned into scores (see tierScore), grouped per item, so
 // the Statistics tab can rank by average. Like /api/survey this returns everyone's data;
 // spoiler filtering happens client-side against the viewer's own watch progress.
@@ -63,7 +102,11 @@ export async function GET(request: NextRequest) {
       votes: votes.sort((a, b) => a.name.localeCompare(b.name)),
     }))
 
-    return NextResponse.json({ items })
+    const snapshot = await latestSnapshot(
+      items.map((i) => ({ itemId: i.itemId, votes: i.votes.map((v) => ({ userId: v.userId, tier: v.tier, score: v.score })) }))
+    )
+
+    return NextResponse.json({ items, snapshot })
   } catch (error) {
     console.error('GET /api/watchlist/stats error:', error)
     return NextResponse.json(

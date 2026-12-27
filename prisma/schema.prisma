@@ -85,3 +85,14 @@ model PosterCache {
   posterPath String? // TMDB poster_path, e.g. "/abc123.jpg" — null means "looked up, no match found"
   updatedAt  DateTime @updatedAt
 }
+
+// Every 2 weeks the Statistics tab freezes a copy of everyone's tier-list scores here,
+// so the live ranking can show HLTV-style movement (+2, -1, NEW) since the last update.
+// Taken lazily by GET /api/watchlist/stats, not by a cron job.
+model RankingSnapshot {
+  id      String   @id @default(cuid())
+  takenAt DateTime @default(now())
+  data    Json // [{ itemId, votes: [{ userId, tier, score }] }] — see app/api/watchlist/stats/route.ts
+
+  @@index([takenAt])
+}
