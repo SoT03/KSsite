@@ -4,10 +4,13 @@ import React, { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import { IconDeviceTv, IconLock, IconMovie } from "@tabler/icons-react";
 import { ITEM_MAP, TIERS } from "@/lib/marvel-watchlist-data";
+import { FRANCHISES, type Franchise } from "@/lib/marvel-franchises";
 
 const ICON_STYLE = { width: "1em", height: "1em" } as const;
 
 type MediaType = "movie" | "tv";
+// What the Filmy / Seriale / Serie filmowe switch shows.
+type View = MediaType | "franchise";
 type Mode = "ranking" | "disagree";
 
 // How many people's ratings an item needs to be ranked: movies need 2, so one person's
@@ -16,6 +19,8 @@ type Mode = "ranking" | "disagree";
 const MIN_VOTES: Record<MediaType, number> = { movie: 2, tv: 1 };
 // How many items at each end of the ranking get the best/worst highlight.
 const HIGHLIGHT = 3;
+// A movie series is ranked once at least this many of its movies are ranked themselves.
+const FRANCHISE_MIN_RATED = 3;
 const MEDALS = ["🥇", "🥈", "🥉"];
 
 interface Vote {
@@ -95,6 +100,38 @@ function Movement({ delta }: { delta: number }) {
   return <span className={`mmst-move ${delta > 0 ? "mmst-move--up" : "mmst-move--down"}`}>{delta > 0 ? `+${delta}` : delta}</span>;
 }
 
+interface FranchiseStat {
+  franchise: Franchise;
+  /** each movie in the series, with its stats if it currently counts (see buildFranchises) */
+  entries: { itemId: string; stat: ItemStat | null }[];
+  rated: number;
+  average: number;
+}
+
+// Scores each movie series by the average of its movies' averages. A movie only counts if it
+// would be in the movie ranking itself (same minimum-ratings rule), so one person's rating
+// can't carry a whole series either.
+function buildFranchises(stats: ItemStat[], includedCount: number) {
+  const min = Math.min(MIN_VOTES.movie, Math.max(includedCount, 1));
+  const byId = new Map(stats.map((s) => [s.itemId, s]));
+  const all: FranchiseStat[] = FRANCHISES.map((franchise) => {
+    const entries = franchise.itemIds.map((itemId) => {
+      const stat = byId.get(itemId);
+      return { itemId, stat: stat && stat.votes.length >= min ? stat : null };
+    });
+    const scores = entries.flatMap((e) => (e.stat ? [e.stat.average] : []));
+    const average = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
+    return { franchise, entries, rated: scores.length, average };
+  });
+  const ranked = all
+    .filter((f) => f.rated >= FRANCHISE_MIN_RATED)
+    .sort((a, b) => b.average - a.average || b.rated - a.rated || a.franchise.name.localeCompare(b.franchise.name));
+  const waiting = all
+    .filter((f) => f.rated < FRANCHISE_MIN_RATED)
+    .sort((a, b) => b.rated - a.rated || a.franchise.name.localeCompare(b.franchise.name));
+  return { ranked, waiting };
+}
+
 export default function MarvelStats({ watched, posters }: Props) {
   const [stats, setStats] = useState<ItemStat[]>([]);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -102,7 +139,9 @@ export default function MarvelStats({ watched, posters }: Props) {
   const [daysToUpdate, setDaysToUpdate] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [media, setMedia] = useState<MediaType>("movie");
+  const [view, setView] = useState<View>("movie");
+  // Single-title lists use this; the series view ranks movies, so it falls back to "movie".
+  const media: MediaType = view === "tv" ? "tv" : "movie";
   const [mode, setMode] = useState<Mode>("ranking");
   // userIds left out of the averages; local to this visit.
   const [excluded, setExcluded] = useState<Set<string>>(() => new Set());
@@ -145,20 +184,30 @@ export default function MarvelStats({ watched, posters }: Props) {
     [stats, excluded, media, includedCount]
   );
 
-  // Re-rank the last update with today's filters (same people excluded, same media type), so an
-  // arrow only reflects how the tier lists changed — not a filter you just toggled.
+  const franchises = useMemo(
+    () => buildFranchises(withoutExcluded(stats, excluded), includedCount),
+    [stats, excluded, includedCount]
+  );
+
+  // Re-rank the last update with today's filters (same people excluded, same view), so an
+  // arrow only reflects how the tier lists changed — not a filter you just toggled. Keyed by
+  // item id, or by series id in the series view.
   const previousRank = useMemo(() => {
     if (!snapshot) return null;
-    const prev = buildLists(withoutExcluded(snapshot.items, excluded), media, includedCount).ranked;
-    return new Map(prev.map((s, i) => [s.itemId, i]));
-  }, [snapshot, excluded, media, includedCount]);
+    const prevStats = withoutExcluded(snapshot.items, excluded);
+    const ids =
+      view === "franchise"
+        ? buildFranchises(prevStats, includedCount).ranked.map((f) => f.franchise.id)
+        : buildLists(prevStats, media, includedCount).ranked.map((s) => s.itemId);
+    return new Map(ids.map((id, i) => [id, i]));
+  }, [snapshot, excluded, view, media, includedCount]);
 
   // undefined = no snapshot to compare with (no arrow at all). An item that wasn't ranked at
   // the last update counts as having come from just below the bottom of today's list: with
   // 49 ranked movies, a newcomer at #15 shows +35 (from #50).
-  const movementOf = (itemId: string, index: number, total: number): number | undefined => {
+  const movementOf = (id: string, index: number, total: number): number | undefined => {
     if (!previousRank) return undefined;
-    const before = previousRank.get(itemId) ?? total;
+    const before = previousRank.get(id) ?? total;
     return before - index;
   };
 
@@ -275,6 +324,78 @@ export default function MarvelStats({ watched, posters }: Props) {
     </>
   );
 
+  const renderFranchiseRow = (f: FranchiseStat, rank: number | null, variant: Variant, movement?: number) => {
+    // Poster of the first watched movie in the series; unwatched movies stay hidden.
+    const posterId = f.entries.find((e) => watched.has(e.itemId) && posters[e.itemId])?.itemId;
+    return (
+      <div key={f.franchise.id} className={`mmst-row mmst-row--${variant}`}>
+        <span className="mmst-rank">{rank === null ? "–" : variant === "top" ? MEDALS[rank - 1] : rank}</span>
+        <span className="mmst-thumb">
+          {posterId ? (
+            <Image src={posters[posterId]} alt="" fill sizes="40px" className="mmst-thumb-img" unoptimized />
+          ) : (
+            <IconMovie style={ICON_STYLE} />
+          )}
+        </span>
+        <div className="mmst-body">
+          <span className="mmst-title">{f.franchise.name}</span>
+          <div className="mmst-votes">
+            {f.entries.map((e) => {
+              const unlocked = watched.has(e.itemId);
+              return (
+                <span
+                  key={e.itemId}
+                  className={`mmst-vote${e.stat ? "" : " mmst-vote--unrated"}`}
+                  title={e.stat ? undefined : "Nie liczy się jeszcze — za mało ocen"}
+                >
+                  {unlocked ? ITEM_MAP[e.itemId].title : <IconLock style={ICON_STYLE} />}
+                  {e.stat ? `: ${formatScore(e.stat.average)}` : unlocked ? ": —" : ""}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+        <div className="mmst-score">
+          <span className="mmst-score-value">{f.rated > 0 ? formatScore(f.average) : "—"}</span>
+          <span className="mmst-score-sub">
+            {f.rated}/{f.entries.length} ocenione
+          </span>
+        </div>
+        {movement !== undefined && <Movement delta={movement} />}
+      </div>
+    );
+  };
+
+  const renderFranchises = () => (
+    <>
+      <div className="mmw-phase-block mmst-list">
+        <h4 className="mmw-phase-title">
+          🎞️ Ranking serii filmowych
+          <span className="mmst-count">{franchises.ranked.length}</span>
+        </h4>
+        <p className="mmst-note mmst-update">
+          Średnia z ocen filmów w serii. Seria wchodzi do rankingu, gdy ma co najmniej {FRANCHISE_MIN_RATED} ocenione filmy.
+          {snapshot && ` Zmiany pozycji względem aktualizacji z ${formatDate(snapshot.takenAt)}.`}
+        </p>
+        {franchises.ranked.length === 0 ? (
+          <p className="mmst-note">Żadna seria nie ma jeszcze {FRANCHISE_MIN_RATED} ocenionych filmów.</p>
+        ) : (
+          franchises.ranked.map((f, i) =>
+            renderFranchiseRow(f, i + 1, variantAt(i, franchises.ranked.length), movementOf(f.franchise.id, i, franchises.ranked.length))
+          )
+        )}
+      </div>
+      {franchises.waiting.length > 0 && (
+        <details className="mmw-phase-block mmst-waiting">
+          <summary className="mmst-waiting-summary">
+            ⏳ Czekają na więcej ocen <span className="mmst-count">{franchises.waiting.length}</span>
+          </summary>
+          {franchises.waiting.map((f) => renderFranchiseRow(f, null, "waiting"))}
+        </details>
+      )}
+    </>
+  );
+
   const renderDisagree = () => (
     <div className="mmw-phase-block mmst-list">
       <h4 className="mmw-phase-title">
@@ -300,19 +421,21 @@ export default function MarvelStats({ watched, posters }: Props) {
           <h4 className="mmw-phase-title">Statystyki</h4>
           <div className="mmst-toggles">
             <div className="mmst-toggle" role="tablist" aria-label="Rodzaj">
-              {(["movie", "tv"] as const).map((m) => (
+              {(["movie", "tv", "franchise"] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
                   role="tab"
-                  aria-selected={media === m}
-                  className={`mmst-toggle-btn${media === m ? " mmst-toggle-btn--active" : ""}`}
-                  onClick={() => setMedia(m)}
+                  aria-selected={view === m}
+                  className={`mmst-toggle-btn${view === m ? " mmst-toggle-btn--active" : ""}`}
+                  onClick={() => setView(m)}
                 >
-                  {m === "movie" ? "Filmy" : "Seriale"}
+                  {m === "movie" ? "Filmy" : m === "tv" ? "Seriale" : "Serie filmowe"}
                 </button>
               ))}
             </div>
+            {/* Różnice compares people per title, so it isn't offered for whole series. */}
+            {view !== "franchise" && (
             <div className="mmst-toggle" role="tablist" aria-label="Widok">
               {(["ranking", "disagree"] as const).map((m) => (
                 <button
@@ -327,6 +450,7 @@ export default function MarvelStats({ watched, posters }: Props) {
                 </button>
               ))}
             </div>
+            )}
           </div>
         </div>
         {people.length > 1 && (
@@ -364,6 +488,8 @@ export default function MarvelStats({ watched, posters }: Props) {
         <p className="mmst-empty">Nie udało się wczytać statystyk — odśwież stronę.</p>
       ) : stats.length === 0 ? (
         <p className="mmst-empty">Nikt jeszcze nie ułożył niczego w tier liście.</p>
+      ) : view === "franchise" ? (
+        renderFranchises()
       ) : mode === "ranking" ? (
         renderRanking()
       ) : (
@@ -625,6 +751,11 @@ const CSS = `
 
 .mmst-waiting[open] .mmst-waiting-summary {
   margin-bottom: 0.5rem;
+}
+
+.mmst-vote--unrated {
+  opacity: 0.6;
+  border-style: dashed;
 }
 
 .mmst-update {
