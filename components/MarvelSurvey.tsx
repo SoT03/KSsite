@@ -211,7 +211,11 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
     !value ? [] : q.kind === "multi" ? decodeMulti(value) : [value];
 
   // "multi" picks toggle in place and keep the picker open; an empty selection clears the answer.
-  const saveMulti = (q: SurveyQuestion, next: string[]) => saveAnswer(q.id, next.length > 0 ? encodeMulti(next) : null);
+  // Picks whose option was since removed from the list are dropped, or the server would reject the save.
+  const saveMulti = (q: SurveyQuestion, next: string[]) => {
+    const valid = next.filter((v) => v.startsWith(CUSTOM_PREFIX) || q.options?.some((o) => o.id === v));
+    saveAnswer(q.id, valid.length > 0 ? encodeMulti(valid) : null);
+  };
 
   const toggleMultiPick = (q: SurveyQuestion, value: string) => {
     const picks = picksOf(q, myAnswers[q.id]);
