@@ -14,8 +14,9 @@ import {
   IconX,
   IconStarFilled,
 } from "@tabler/icons-react";
-import { ITEMS, ITEM_MAP, UNIVERSES, TIERS, type UniverseId, type WatchItem, type SignificanceBadge } from "@/lib/marvel-watchlist-data";
+import { ITEMS, ITEM_MAP, UNIVERSES, TIERS, isTierable, type UniverseId, type WatchItem, type SignificanceBadge } from "@/lib/marvel-watchlist-data";
 import MarvelSurvey from "@/components/MarvelSurvey";
+import MarvelStats from "@/components/MarvelStats";
 
 // Tabler icons render as SVG and default to currentColor for stroke/fill, so
 // the existing CSS classes (which just set `color`) keep working unchanged —
@@ -32,12 +33,8 @@ const sortedBadges = (item: WatchItem) => BADGE_ORDER.filter((b) => item.badges?
 const BadgePillContent = ({ badge }: { badge: SignificanceBadge }) =>
   badge === "M" ? <IconStarFilled style={ICON_STYLE} /> : <>{badge}</>;
 
-type ViewId = UniverseId | "tier-list" | "survey";
+type ViewId = UniverseId | "tier-list" | "survey" | "stats";
 
-// "skip" (not important) and "one-shot" (short bonus film) items never enter the
-// tier list, even once watched — they're not the kind of thing you rank against
-// full movies/seasons.
-const isTierable = (item: WatchItem) => item.tag !== "skip" && item.tag !== "one-shot";
 
 /* ------------------------------------------------------------------ */
 /*  Component                                                          */
@@ -478,6 +475,16 @@ export default function MarvelMultiverseWatchlist() {
                 <span className="mmw-tab-name">📝 Ankieta</span>
               </div>
             </button>
+
+            <button
+              type="button"
+              className={`mmw-tab mmw-tab--stats${activeTab === "stats" ? " mmw-tab--active" : ""}`}
+              onClick={() => setActiveTab("stats")}
+            >
+              <div className="mmw-tab-row">
+                <span className="mmw-tab-name">📊 Statystyki</span>
+              </div>
+            </button>
           </div>
         </div>
 
@@ -485,6 +492,8 @@ export default function MarvelMultiverseWatchlist() {
         <div className={`mmw-grid-col${activeTab === "tier-list" ? " mmw-grid-col--tier" : ""}`}>
           {activeTab === "survey" ? (
             <MarvelSurvey watched={watched} tiers={tiers} orders={orders} posters={posters} />
+          ) : activeTab === "stats" ? (
+            <MarvelStats watched={watched} posters={posters} />
           ) : activeTab === "tier-list" ? (
             <>
               {TIERS.map((tierDef) => {
@@ -856,7 +865,8 @@ const CSS = `
   padding-top: 0.85rem;
 }
 
-.mmw-tab--survey .mmw-tab-row {
+.mmw-tab--survey .mmw-tab-row,
+.mmw-tab--stats .mmw-tab-row {
   min-height: 1.4rem;
 }
 

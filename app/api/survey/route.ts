@@ -5,11 +5,28 @@ import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
 import { ITEM_MAP } from '@/lib/marvel-watchlist-data'
 import { CHARACTERS } from '@/lib/marvel-characters'
-import { SURVEY_QUESTION_MAP, CUSTOM_PREFIX, CUSTOM_MAX_LENGTH, type SurveyQuestion } from '@/lib/marvel-survey-data'
+import { SURVEY_QUESTION_MAP, CUSTOM_PREFIX, CUSTOM_MAX_LENGTH, decodeMulti, type SurveyQuestion } from '@/lib/marvel-survey-data'
 
 const CHARACTER_GENDER = new Map(CHARACTERS.map((c) => [c.id, c.gender]))
 
 function isValidAnswer(question: SurveyQuestion, value: string): boolean {
+  // "multi": a JSON array of 1..maxPicks distinct picks, each a valid single answer,
+  // with at most one typed-in (custom) entry.
+  if (question.kind === 'multi') {
+    const picks = decodeMulti(value)
+    const customCount = picks.filter((p) => p.startsWith(CUSTOM_PREFIX)).length
+    return (
+      picks.length > 0 &&
+      picks.length <= (question.maxPicks ?? 1) &&
+      new Set(picks).size === picks.length &&
+      customCount <= 1 &&
+      picks.every((p) => isValidPick(question, p))
+    )
+  }
+  return isValidPick(question, value)
+}
+
+function isValidPick(question: SurveyQuestion, value: string): boolean {
   if (question.allowCustom && value.startsWith(CUSTOM_PREFIX)) {
     const text = value.slice(CUSTOM_PREFIX.length).trim()
     return text.length > 0 && text.length <= CUSTOM_MAX_LENGTH
@@ -24,6 +41,7 @@ function isValidAnswer(question: SurveyQuestion, value: string): boolean {
     case 'character-f':
       return CHARACTER_GENDER.get(value) === 'f'
     case 'options':
+    case 'multi':
       return (question.options ?? []).some((o) => o.id === value)
   }
 }

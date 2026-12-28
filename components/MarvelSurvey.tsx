@@ -9,6 +9,8 @@ import {
   SURVEY_QUESTIONS,
   CUSTOM_PREFIX,
   CUSTOM_MAX_LENGTH,
+  encodeMulti,
+  decodeMulti,
   type SurveyQuestion,
 } from "@/lib/marvel-survey-data";
 
@@ -74,6 +76,14 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
 
   const isCharacterUnlocked = (c: MarvelCharacter) => c.appearances.some((id) => watched.has(id));
 
+  // Questions with showSource (quotes, epic moments) list which watched title(s) each option comes from.
+  const sourceTitles = (ids: string[]) =>
+    ids
+      .filter((id) => watched.has(id))
+      .map((id) => ITEM_MAP[id]?.title)
+      .filter(Boolean)
+      .join(" / ");
+
   // Everything the viewer may pick for a question — i.e. only options from titles they've watched.
   const optionsFor = (q: SurveyQuestion): ResolvedOption[] => {
     switch (q.kind) {
@@ -97,7 +107,10 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
         }));
       }
       case "options":
-        return (q.options ?? []).filter((o) => o.from.some((id) => watched.has(id))).map((o) => ({ id: o.id, label: o.label }));
+      case "multi":
+        return (q.options ?? [])
+          .filter((o) => o.from.some((id) => watched.has(id)))
+          .map((o) => ({ id: o.id, label: o.label, sub: q.showSource ? sourceTitles(o.from) : undefined }));
     }
   };
 
@@ -112,6 +125,7 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
       case "character-f":
         return CHARACTERS.filter((c) => c.gender === "f").length;
       case "options":
+      case "multi":
         return q.options?.length ?? 0;
     }
   };
@@ -138,7 +152,8 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
           unlocked: isCharacterUnlocked(c),
         };
       }
-      case "options": {
+      case "options":
+      case "multi": {
         const o = q.options?.find((opt) => opt.id === value);
         if (!o) return null;
         return { option: { id: o.id, label: o.label }, unlocked: o.from.some((id) => watched.has(id)) };
@@ -187,7 +202,33 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
     setOpenQuestionId(opening ? q.id : null);
     setSearch("");
     const current = myAnswers[q.id];
-    setCustomText(current?.startsWith(CUSTOM_PREFIX) ? current.slice(CUSTOM_PREFIX.length) : "");
+    const custom = q.kind === "multi" ? picksOf(q, current).find((v) => v.startsWith(CUSTOM_PREFIX)) : current;
+    setCustomText(custom?.startsWith(CUSTOM_PREFIX) ? custom.slice(CUSTOM_PREFIX.length) : "");
+  };
+
+  // The individual picks inside a stored answer: one for most questions, up to maxPicks for "multi".
+  const picksOf = (q: SurveyQuestion, value: string | undefined): string[] =>
+    !value ? [] : q.kind === "multi" ? decodeMulti(value) : [value];
+
+  // "multi" picks toggle in place and keep the picker open; an empty selection clears the answer.
+  // Picks whose option was since removed from the list are dropped, or the server would reject the save.
+  const saveMulti = (q: SurveyQuestion, next: string[]) => {
+    const valid = next.filter((v) => v.startsWith(CUSTOM_PREFIX) || q.options?.some((o) => o.id === v));
+    saveAnswer(q.id, valid.length > 0 ? encodeMulti(valid) : null);
+  };
+
+  const toggleMultiPick = (q: SurveyQuestion, value: string) => {
+    const picks = picksOf(q, myAnswers[q.id]);
+    if (picks.includes(value)) saveMulti(q, picks.filter((v) => v !== value));
+    else if (picks.length < (q.maxPicks ?? 1)) saveMulti(q, [...picks, value]);
+  };
+
+  // Only one typed-in pick per "multi" answer: saving a new one replaces the old.
+  const setMultiCustom = (q: SurveyQuestion, text: string) => {
+    const picks = picksOf(q, myAnswers[q.id]);
+    const withoutCustom = picks.filter((v) => !v.startsWith(CUSTOM_PREFIX));
+    if (withoutCustom.length >= (q.maxPicks ?? 1)) return;
+    saveMulti(q, [...withoutCustom, `${CUSTOM_PREFIX}${text}`]);
   };
 
   const pick = (questionId: string, value: string) => {
@@ -220,9 +261,23 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
     const visible = filtered.slice(0, MAX_VISIBLE_OPTIONS);
     const kind = thumbKind(q);
     const current = myAnswers[q.id];
+    const isMulti = q.kind === "multi";
+    const maxPicks = q.maxPicks ?? 1;
+    const picks = picksOf(q, current);
+    const customPick = isMulti ? picks.find((v) => v.startsWith(CUSTOM_PREFIX)) : undefined;
+    const isChosen = (id: string) => (isMulti ? picks.includes(id) : current === id);
+    const full = isMulti && picks.length >= maxPicks;
+    // A new custom pick needs a free slot, unless it's replacing the existing one.
+    const customBlocked = isMulti && full && !customPick;
 
     return (
       <div className="mms-picker">
+        {isMulti && (
+          <p className="mms-note">
+            Wybrano {picks.length} z {maxPicks}
+            {full ? " — odznacz coś, żeby wybrać inny." : "."}
+          </p>
+        )}
         {all.length > SEARCH_THRESHOLD && (
           <label className="mms-search">
             <IconSearch style={ICON_STYLE} />
@@ -242,19 +297,33 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
           </p>
         ) : (
           <div className={`mms-options${kind ? " mms-options--thumbs" : ""}`}>
+            {customPick && (
+              <button
+                type="button"
+                className="mms-option mms-option--chosen"
+                onClick={() => toggleMultiPick(q, customPick)}
+              >
+                <span className="mms-option-text">
+                  <span className="mms-option-label">{customPick.slice(CUSTOM_PREFIX.length)}</span>
+                  <span className="mms-option-sub">Twój własny</span>
+                </span>
+                <IconCheck className="mms-option-check" style={ICON_STYLE} />
+              </button>
+            )}
             {visible.map((o) => (
               <button
                 key={o.id}
                 type="button"
-                className={`mms-option${current === o.id ? " mms-option--chosen" : ""}`}
-                onClick={() => pick(q.id, o.id)}
+                className={`mms-option${isChosen(o.id) ? " mms-option--chosen" : ""}`}
+                disabled={full && !isChosen(o.id)}
+                onClick={() => (isMulti ? toggleMultiPick(q, o.id) : pick(q.id, o.id))}
               >
                 {kind && renderThumb(o, kind)}
                 <span className="mms-option-text">
                   <span className="mms-option-label">{o.label}</span>
                   {o.sub && <span className="mms-option-sub">{o.sub}</span>}
                 </span>
-                {current === o.id && <IconCheck className="mms-option-check" style={ICON_STYLE} />}
+                {isChosen(o.id) && <IconCheck className="mms-option-check" style={ICON_STYLE} />}
               </button>
             ))}
           </div>
@@ -276,17 +345,19 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
             onSubmit={(e) => {
               e.preventDefault();
               const text = customText.trim();
-              if (text) pick(q.id, `${CUSTOM_PREFIX}${text}`);
+              if (!text) return;
+              if (isMulti) setMultiCustom(q, text);
+              else pick(q.id, `${CUSTOM_PREFIX}${text}`);
             }}
           >
             <input
               type="text"
               value={customText}
               maxLength={CUSTOM_MAX_LENGTH}
-              placeholder="Albo wpisz własną…"
+              placeholder={isMulti ? (customPick ? "Zmień swój własny…" : "Albo wpisz własny…") : "Albo wpisz własną…"}
               onChange={(e) => setCustomText(e.target.value)}
             />
-            <button type="submit" className="mms-btn mms-btn--primary" disabled={!customText.trim()}>
+            <button type="submit" className="mms-btn mms-btn--primary" disabled={!customText.trim() || customBlocked}>
               Zapisz
             </button>
           </form>
@@ -311,7 +382,14 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
   const renderForm = () =>
     SURVEY_QUESTIONS.map((q, index) => {
       const value = myAnswers[q.id];
-      const resolved = value ? resolveAnswer(q, value) : null;
+      const resolved = value && q.kind !== "multi" ? resolveAnswer(q, value) : null;
+      const multiLabels =
+        q.kind === "multi"
+          ? picksOf(q, value).flatMap((v) => {
+              const r = resolveAnswer(q, v);
+              return r ? [r.option.label] : [];
+            })
+          : [];
       const suggestion = !value ? tierSuggestion(q) : null;
       const isOpen = openQuestionId === q.id;
       const kind = thumbKind(q);
@@ -321,7 +399,13 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
             <span className="mms-question-num">{index + 1}</span>
             <span className="mms-question-main">
               <span className="mms-question-label">{q.label}</span>
-              {resolved ? (
+              {multiLabels.length > 0 ? (
+                <span className="mms-answer">
+                  <span className="mms-answer-label">
+                    {multiLabels.length}/{q.maxPicks}: {multiLabels.join(" · ")}
+                  </span>
+                </span>
+              ) : resolved ? (
                 <span className="mms-answer">
                   {kind && renderThumb(resolved.option, kind)}
                   <span className="mms-answer-label">{resolved.option.label}</span>
@@ -353,22 +437,28 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
       // Group respondents by answer; answers the viewer hasn't unlocked collapse into one hidden row.
       const groups = new Map<string, { option: ResolvedOption; names: string[]; mineIncluded: boolean }>();
       const hiddenNames: string[] = [];
+      // "multi" answers contribute one entry per pick; answeredTotal counts people, not picks.
+      let answeredTotal = 0;
+      let hiddenCount = 0;
       for (const p of respondents) {
-        const value = p.answers[q.id];
-        if (!value) continue;
-        const resolved = resolveAnswer(q, value);
-        if (!resolved) continue;
-        if (!resolved.unlocked) {
-          hiddenNames.push(p.name);
-          continue;
+        let counted = false;
+        for (const value of picksOf(q, p.answers[q.id])) {
+          const resolved = resolveAnswer(q, value);
+          if (!resolved) continue;
+          counted = true;
+          if (!resolved.unlocked) {
+            hiddenCount++;
+            if (!hiddenNames.includes(p.name)) hiddenNames.push(p.name);
+            continue;
+          }
+          const group = groups.get(value) ?? { option: resolved.option, names: [], mineIncluded: false };
+          group.names.push(p.name);
+          if (p.mine) group.mineIncluded = true;
+          groups.set(value, group);
         }
-        const group = groups.get(value) ?? { option: resolved.option, names: [], mineIncluded: false };
-        group.names.push(p.name);
-        if (p.mine) group.mineIncluded = true;
-        groups.set(value, group);
+        if (counted) answeredTotal++;
       }
       const sorted = [...groups.values()].sort((a, b) => b.names.length - a.names.length);
-      const answeredTotal = sorted.reduce((n, g) => n + g.names.length, 0) + hiddenNames.length;
       const kind = thumbKind(q);
 
       return (
@@ -402,7 +492,7 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
               <div className="mms-result-body">
                 <div className="mms-result-line">
                   <span className="mms-answer-label">Ukryte — spoiler z tytułu, którego nie obejrzałeś/aś</span>
-                  <span className="mms-result-count">{hiddenNames.length}</span>
+                  <span className="mms-result-count">{hiddenCount}</span>
                 </div>
                 <div className="mms-result-names">{hiddenNames.join(", ")}</div>
               </div>
@@ -684,6 +774,17 @@ const CSS = `
 .mms-option--chosen {
   border-color: var(--mmw-text-success);
   background: var(--mmw-bg-success);
+}
+
+/* "multi" questions with every slot taken: unpicked options can't be chosen until one is removed. */
+.mms-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mms-option:disabled:hover {
+  border-color: var(--mmw-border);
+  transform: none;
 }
 
 .mms-option-text {
