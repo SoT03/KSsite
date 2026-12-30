@@ -50,43 +50,69 @@ export interface TierDef {
   label: string;
   /** max number of items allowed in this tier; undefined = unlimited */
   max?: number;
-  /** score (out of 10) given to the leftmost item in this tier — see tierScore() */
-  scoreTop: number;
-  /** score given to the rightmost item; equal to scoreTop for single-value tiers */
-  scoreBottom: number;
+  /**
+   * Ratings (in tenths, so 94 = 9.4) that land in this tier, inclusive. The bands
+   * cover 1.0–10 with no gaps, so every typed rating belongs to exactly one tier.
+   * "best" has no band — it isn't typed, it's a single slot worth BEST_SCORE.
+   */
+  ratingMin?: number;
+  ratingMax?: number;
 }
 
 // Ordered best to worst. "best" is a single reserved slot for a favorite —
 // placing a second item there bumps the previous occupant back to Unranked.
+// The keys are stored in WatchedItem.tier and predate the current bands, so
+// they no longer match the labels exactly — never rename them.
 export const TIERS: TierDef[] = [
-  // "best" is worth 11/10 — a bonus above the top of the scale for someone's single favourite.
-  { key: "best", label: "BEST", max: 1, scoreTop: 11, scoreBottom: 11 },
-  { key: "10-9", label: "10 – 9", scoreTop: 10, scoreBottom: 9 },
-  { key: "8.5-7.5", label: "8.5 – 7.5", scoreTop: 8.5, scoreBottom: 7.5 },
-  { key: "7-6", label: "7 – 6", scoreTop: 7, scoreBottom: 6 },
-  { key: "5.5-4", label: "5.5 – 4", scoreTop: 5.5, scoreBottom: 4 },
-  { key: "3.5-2", label: "3.5 – 2", scoreTop: 3.5, scoreBottom: 2 },
-  { key: "1", label: "1", scoreTop: 1, scoreBottom: 1 },
+  { key: "best", label: "BEST", max: 1 },
+  { key: "10-9", label: "10 – 9", ratingMin: 90, ratingMax: 100 },
+  { key: "8.5-7.5", label: "8.9 – 7.5", ratingMin: 75, ratingMax: 89 },
+  { key: "7-6", label: "7.4 – 6", ratingMin: 60, ratingMax: 74 },
+  { key: "5.5-4", label: "5.9 – 4", ratingMin: 40, ratingMax: 59 },
+  { key: "3.5-2", label: "3.9 – 2", ratingMin: 20, ratingMax: 39 },
+  { key: "1", label: "1.9 – 1", ratingMin: 10, ratingMax: 19 },
 ];
 
 export const TIER_KEYS = TIERS.map((t) => t.key);
 
 const TIER_MAP: Record<string, TierDef> = Object.fromEntries(TIERS.map((t) => [t.key, t]));
 
-/**
- * Converts a tier placement into a numeric score for the Statistics tab. The
- * left-to-right order inside a tier is a ranking, so items are spread evenly
- * across the tier's range: leftmost gets scoreTop, rightmost gets scoreBottom,
- * and an item alone in its tier gets the midpoint. `index` is the item's
- * 0-based position within the tier and `count` is how many items share it.
- * Returns null for an unknown tier key.
- */
-export function tierScore(tierKey: string, index: number, count: number): number | null {
-  const tier = TIER_MAP[tierKey];
-  if (!tier) return null;
-  if (count <= 1) return (tier.scoreTop + tier.scoreBottom) / 2;
-  return tier.scoreTop - (index / (count - 1)) * (tier.scoreTop - tier.scoreBottom);
+/** "best" is worth 11/10 — a bonus above the top of the scale for someone's single favourite. */
+export const BEST_SCORE = 11;
+/** Typed ratings are whole tenths from 1.0 to 10.0, stored as 10–100. */
+export const RATING_MIN = 10;
+export const RATING_MAX = 100;
+
+export const isValidRating = (r: unknown): r is number =>
+  typeof r === "number" && Number.isInteger(r) && r >= RATING_MIN && r <= RATING_MAX;
+
+/** The tier a typed rating (in tenths) belongs to. */
+export function tierForRating(rating: number): string {
+  const tier = TIERS.find((t) => t.ratingMin !== undefined && rating >= t.ratingMin && rating <= (t.ratingMax ?? t.ratingMin));
+  return tier?.key ?? "1";
 }
+
+/** Middle of a tier's band, in tenths — the default rating for an item dropped into an empty tier. */
+export function tierMidRating(tierKey: string): number | null {
+  const tier = TIER_MAP[tierKey];
+  if (!tier || tier.ratingMin === undefined || tier.ratingMax === undefined) return null;
+  return Math.round((tier.ratingMin + tier.ratingMax) / 2);
+}
+
+/**
+ * The score (out of 10, or BEST_SCORE) a placement counts as in the Statistics tab:
+ * BEST is fixed, otherwise the typed rating. A tiered item with no rating (placed by
+ * an older version of the page) falls back to the middle of its tier.
+ */
+export function placementScore(tierKey: string, rating: number | null): number | null {
+  if (tierKey === "best") return BEST_SCORE;
+  if (rating !== null) return rating / 10;
+  const mid = tierMidRating(tierKey);
+  return mid === null ? null : mid / 10;
+}
+
+/** Formats a rating in tenths for display: 94 → "9.4", 100 → "10". */
+export const formatRating = (rating: number) => (rating === RATING_MAX ? "10" : (rating / 10).toFixed(1));
 
 // "skip" (not important) and "one-shot" (short bonus film) items never enter the
 // tier list, even once watched — they're not the kind of thing you rank against

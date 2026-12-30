@@ -23,15 +23,18 @@ export async function GET(request: NextRequest) {
 
     const tiers: Record<string, string> = {}
     const orders: Record<string, number> = {}
+    const ratings: Record<string, number> = {}
     for (const w of watchedItems) {
       if (w.tier != null) tiers[w.itemId] = w.tier
       orders[w.itemId] = w.order
+      if (w.rating != null) ratings[w.itemId] = w.rating
     }
 
     return NextResponse.json({
       watchedItemIds: watchedItems.map((w) => w.itemId),
       tiers,
       orders,
+      ratings,
     })
   } catch (error) {
     console.error('GET /api/watchlist error:', error)
