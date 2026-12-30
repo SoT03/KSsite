@@ -3,7 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
-import { ITEM_MAP, isTierable, tierScore } from '@/lib/marvel-watchlist-data'
+import { ITEM_MAP, isTierable, placementScore } from '@/lib/marvel-watchlist-data'
 
 interface Vote {
   userId: string
@@ -52,7 +52,7 @@ async function latestSnapshot(current: SnapshotItem[]) {
   }
 }
 
-// Every user's tier placements turned into scores (see tierScore), grouped per item, so
+// Every user's placements turned into scores (see placementScore), grouped per item, so
 // the Statistics tab can rank by average. Like /api/survey this returns everyone's data;
 // spoiler filtering happens client-side against the viewer's own watch progress.
 export async function GET(request: NextRequest) {
@@ -72,28 +72,17 @@ export async function GET(request: NextRequest) {
       include: { user: { select: { name: true } } },
     })
 
-    // Group into one lane per (user, tier), mirroring what each person sees on their board.
-    const lanes = new Map<string, typeof rows>()
+    // A placement's score is its typed rating, or 11 for "best" — it no longer depends on
+    // the other items in the same tier.
+    const votesByItem = new Map<string, Vote[]>()
     for (const row of rows) {
       const item = ITEM_MAP[row.itemId]
-      if (!item || !isTierable(item)) continue
-      const key = `${row.userId}\u0000${row.tier}`
-      const lane = lanes.get(key)
-      if (lane) lane.push(row)
-      else lanes.set(key, [row])
-    }
-
-    const votesByItem = new Map<string, Vote[]>()
-    for (const lane of lanes.values()) {
-      // Same left-to-right order as the board; itemId breaks ties so the result is stable.
-      lane.sort((a, b) => a.order - b.order || a.itemId.localeCompare(b.itemId))
-      lane.forEach((row, index) => {
-        const score = tierScore(row.tier!, index, lane.length)
-        if (score === null) return
-        const votes = votesByItem.get(row.itemId) ?? []
-        votes.push({ userId: row.userId, name: row.user.name, mine: row.userId === payload.userId, tier: row.tier!, score })
-        votesByItem.set(row.itemId, votes)
-      })
+      if (!item || !isTierable(item) || row.tier === null) continue
+      const score = placementScore(row.tier, row.rating)
+      if (score === null) continue
+      const votes = votesByItem.get(row.itemId) ?? []
+      votes.push({ userId: row.userId, name: row.user.name, mine: row.userId === payload.userId, tier: row.tier, score })
+      votesByItem.set(row.itemId, votes)
     }
 
     const items = [...votesByItem.entries()].map(([itemId, votes]) => ({

@@ -476,9 +476,8 @@ export default function MarvelStats({ watched, posters }: Props) {
           </div>
         )}
         <p className="mmst-note">
-          Średnia z tier list zaznaczonych osób. Każdy tier to przedział ocen, a kolejność w tierze się liczy: pierwszy od
-          lewej dostaje górę przedziału, ostatni dół, reszta rozkłada się równo. BEST = 11/10. Filmy muszą mieć oceny od
-          co najmniej {MIN_VOTES.movie} osób, serialom wystarczy {MIN_VOTES.tv}.
+          Średnia z ocen zaznaczonych osób — każda ocena to liczba wpisana w tier liście (1–10), a BEST = 11/10. Filmy
+          muszą mieć oceny od co najmniej {MIN_VOTES.movie} osób, serialom wystarczy {MIN_VOTES.tv}.
         </p>
       </div>
 

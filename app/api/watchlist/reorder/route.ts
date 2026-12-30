@@ -47,7 +47,9 @@ export async function POST(request: NextRequest) {
       itemIds.map((itemId: string, index: number) =>
         prisma.watchedItem.updateMany({
           where: { userId: payload.userId, itemId },
-          data: { tier, order: index },
+          // Moving into Unranked drops the rating; inside a rated tier only the display
+          // order among equal ratings changes, the ratings themselves stay.
+          data: tier === null ? { tier, order: index, rating: null } : { tier, order: index },
         })
       )
     )

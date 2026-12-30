@@ -3,7 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth'
-import { ITEM_MAP, TIER_KEYS } from '@/lib/marvel-watchlist-data'
+import { ITEM_MAP, TIER_KEYS, tierMidRating } from '@/lib/marvel-watchlist-data'
 
 export async function POST(request: NextRequest) {
   try {
@@ -42,14 +42,19 @@ export async function POST(request: NextRequest) {
       ops.push(
         prisma.watchedItem.updateMany({
           where: { userId: payload.userId, tier: 'best', itemId: { not: itemId } },
-          data: { tier: null },
+          data: { tier: null, rating: null },
         })
       )
     }
+
+    // Unranked and "best" carry no typed rating. Any other tier is normally set via
+    // /api/watchlist/rating; an older page that still posts a tier here gets the
+    // tier's middle rating so the placement keeps a score.
+    const rating = tier === null || tier === 'best' ? null : tierMidRating(tier)
     ops.push(
       prisma.watchedItem.updateMany({
         where: { userId: payload.userId, itemId },
-        data: { tier },
+        data: { tier, rating },
       })
     )
     const results = await prisma.$transaction(ops)

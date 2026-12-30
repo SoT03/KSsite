@@ -38,13 +38,15 @@ interface Props {
   watched: Set<string>;
   tiers: Record<string, string>;
   orders: Record<string, number>;
+  /** typed ratings in tenths; ranks items within the same tier */
+  ratings: Record<string, number>;
   posters: Record<string, string>;
 }
 
 const CHARACTER_MAP: Record<string, MarvelCharacter> = Object.fromEntries(CHARACTERS.map((c) => [c.id, c]));
 const TIER_RANK: Record<string, number> = Object.fromEntries(TIERS.map((t, i) => [t.key, i]));
 
-export default function MarvelSurvey({ watched, tiers, orders, posters }: Props) {
+export default function MarvelSurvey({ watched, tiers, orders, ratings, posters }: Props) {
   const [people, setPeople] = useState<Person[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [view, setView] = useState<"form" | "results">("form");
@@ -166,7 +168,10 @@ export default function MarvelSurvey({ watched, tiers, orders, posters }: Props)
     if (q.kind !== "movie" && q.kind !== "series") return null;
     const mediaType = q.kind === "movie" ? "movie" : "tv";
     const ranked = ITEMS.filter((it) => it.mediaType === mediaType && watched.has(it.id) && tiers[it.id] in TIER_RANK).sort(
-      (a, b) => TIER_RANK[tiers[a.id]] - TIER_RANK[tiers[b.id]] || (orders[a.id] ?? 0) - (orders[b.id] ?? 0)
+      (a, b) =>
+        TIER_RANK[tiers[a.id]] - TIER_RANK[tiers[b.id]] ||
+        (ratings[b.id] ?? 0) - (ratings[a.id] ?? 0) ||
+        (orders[a.id] ?? 0) - (orders[b.id] ?? 0)
     );
     const best = ranked[0];
     return best ? { id: best.id, label: best.title, image: posters[best.id] } : null;

@@ -14,7 +14,7 @@ import {
   IconX,
   IconStarFilled,
 } from "@tabler/icons-react";
-import { ITEMS, ITEM_MAP, UNIVERSES, TIERS, isTierable, type UniverseId, type WatchItem, type SignificanceBadge } from "@/lib/marvel-watchlist-data";
+import { ITEMS, ITEM_MAP, UNIVERSES, TIERS, isTierable, tierForRating, tierMidRating, formatRating, RATING_MIN, RATING_MAX, type UniverseId, type WatchItem, type SignificanceBadge } from "@/lib/marvel-watchlist-data";
 import MarvelSurvey from "@/components/MarvelSurvey";
 import MarvelStats from "@/components/MarvelStats";
 
@@ -44,6 +44,11 @@ export default function MarvelMultiverseWatchlist() {
   const [watched, setWatched] = useState<Set<string>>(() => new Set());
   const [tiers, setTiers] = useState<Record<string, string>>({});
   const [orders, setOrders] = useState<Record<string, number>>({});
+  // Typed ratings in tenths (94 = 9.4); absent for Unranked and "best".
+  const [ratings, setRatings] = useState<Record<string, number>>({});
+  // The open rating box: which item and the text being typed.
+  const [ratingPrompt, setRatingPrompt] = useState<{ item: WatchItem; text: string } | null>(null);
+  const [ratingError, setRatingError] = useState(false);
   const [posters, setPosters] = useState<Record<string, string>>({});
   const [activeTab, setActiveTab] = useState<ViewId>("mcu");
   const [loaded, setLoaded] = useState(false);
@@ -67,6 +72,7 @@ export default function MarvelMultiverseWatchlist() {
           setWatched(new Set(ids.filter((id: string) => id in ITEM_MAP)));
           setTiers(data.tiers ?? {});
           setOrders(data.orders ?? {});
+          setRatings(data.ratings ?? {});
         }
         if (!cancelled && postersRes.ok) {
           const data = await postersRes.json();
@@ -159,6 +165,12 @@ export default function MarvelMultiverseWatchlist() {
         delete next[item.id];
         return next;
       });
+      setRatings((prev) => {
+        if (!(item.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
     }
     fetch("/api/watchlist", {
       method: "POST",
@@ -170,7 +182,18 @@ export default function MarvelMultiverseWatchlist() {
     });
   };
 
+  // Only used for "best" and Unranked now — neither carries a typed rating. Rated tiers go
+  // through rateItem, since there the number decides the tier.
   const tierItem = (itemId: string, tier: string | null) => {
+    setRatings((prev) => {
+      const next = { ...prev };
+      delete next[itemId];
+      if (tier === "best") {
+        // The bumped previous BEST lands in Unranked, which has no rating either.
+        for (const [id, t] of Object.entries(tiers)) if (t === "best" && id !== itemId) delete next[id];
+      }
+      return next;
+    });
     setTiers((prev) => {
       const next = { ...prev };
       if (tier === "best") {
@@ -195,6 +218,56 @@ export default function MarvelMultiverseWatchlist() {
     });
   };
 
+  // Saves a typed rating; the rating decides the tier, so the card moves to the matching band.
+  const rateItem = (itemId: string, rating: number) => {
+    const tier = tierForRating(rating);
+    const lastOrder = Math.max(
+      -1,
+      ...Object.entries(tiers)
+        .filter(([id, t]) => t === tier && id !== itemId)
+        .map(([id]) => orders[id] ?? 0)
+    );
+    setTiers((prev) => ({ ...prev, [itemId]: tier }));
+    setRatings((prev) => ({ ...prev, [itemId]: rating }));
+    setOrders((prev) => ({ ...prev, [itemId]: lastOrder + 1 }));
+    fetch("/api/watchlist/rating", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ itemId, rating }),
+    }).catch(() => {
+      // Best-effort sync — same reasoning as toggleWatched above.
+    });
+  };
+
+  // A placement without a typed rating (made by an older version of the page) counts as
+  // the middle of its tier, the same fallback the Statistics tab uses.
+  const ratingOf = (id: string): number => ratings[id] ?? tierMidRating(tiers[id] ?? "") ?? RATING_MIN;
+
+  const openRatingPrompt = (item: WatchItem, suggested?: number) => {
+    const start = suggested ?? ratings[item.id];
+    setRatingError(false);
+    setRatingPrompt({ item, text: start === undefined ? "" : formatRating(start) });
+  };
+
+  // "9,4" or "9.4" → 94. Anything outside 1–10 is rejected; extra decimals round to one.
+  const parseRating = (text: string): number | null => {
+    const value = Number(text.trim().replace(",", "."));
+    if (!text.trim() || !Number.isFinite(value)) return null;
+    const tenths = Math.round(value * 10);
+    return tenths >= RATING_MIN && tenths <= RATING_MAX ? tenths : null;
+  };
+
+  const confirmRating = () => {
+    if (!ratingPrompt) return;
+    const rating = parseRating(ratingPrompt.text);
+    if (rating === null) {
+      setRatingError(true);
+      return;
+    }
+    rateItem(ratingPrompt.item.id, rating);
+    setRatingPrompt(null);
+  };
+
   const tierBoard = useMemo(() => {
     const unrankedRaw: WatchItem[] = [];
     const byTierRaw: Record<string, WatchItem[]> = {};
@@ -207,11 +280,15 @@ export default function MarvelMultiverseWatchlist() {
     }
     const unranked = [...unrankedRaw].sort((a, b) => (orders[a.id] ?? 0) - (orders[b.id] ?? 0));
     const byTier: Record<string, WatchItem[]> = {};
+    // Rated tiers sort by rating, highest first; equal ratings keep their saved order.
+    const rated = (id: string) => ratings[id] ?? tierMidRating(tiers[id] ?? "") ?? 0;
     for (const t of TIERS) {
-      byTier[t.key] = [...byTierRaw[t.key]].sort((a, b) => (orders[a.id] ?? 0) - (orders[b.id] ?? 0));
+      byTier[t.key] = [...byTierRaw[t.key]].sort(
+        (a, b) => rated(b.id) - rated(a.id) || (orders[a.id] ?? 0) - (orders[b.id] ?? 0)
+      );
     }
     return { unranked, byTier };
-  }, [watched, tiers, orders]);
+  }, [watched, tiers, orders, ratings]);
 
   const handleDragStart = (e: React.DragEvent, itemId: string) => {
     e.dataTransfer.setData("text/plain", itemId);
@@ -225,6 +302,13 @@ export default function MarvelMultiverseWatchlist() {
   };
 
   const reorderTier = (tier: string | null, itemIds: string[]) => {
+    if (tier === null) {
+      setRatings((prev) => {
+        const next = { ...prev };
+        for (const id of itemIds) delete next[id];
+        return next;
+      });
+    }
     setTiers((prev) => {
       const next = { ...prev };
       for (const id of itemIds) {
@@ -265,6 +349,13 @@ export default function MarvelMultiverseWatchlist() {
       return;
     }
 
+    // A rated tier: where it landed only suggests a rating — the rating box decides.
+    const draggedItem = ITEM_MAP[draggedId];
+    if (tier !== null && draggedItem) {
+      openRatingPrompt(draggedItem, suggestRatingForDrop(e, tier, draggedId));
+      return;
+    }
+
     const currentItems = (tier === null ? tierBoard.unranked : tierBoard.byTier[tier])
       .map((it) => it.id)
       .filter((id) => id !== draggedId);
@@ -287,6 +378,32 @@ export default function MarvelMultiverseWatchlist() {
     }
 
     reorderTier(tier, newOrder);
+  };
+
+  // Where a card is dropped in a rated tier suggests its rating: onto the middle of another
+  // card = the same rating (a tie); between two cards = halfway between them; before the
+  // first / after the last = halfway to the tier's top / bottom; an empty tier = its middle.
+  // With no number left in between (9.7 and 9.8), the halfway value rounds onto a neighbour.
+  // It's only a suggestion — the rating box opens with it, and the typed number wins.
+  const suggestRatingForDrop = (e: React.DragEvent, tier: string, draggedId: string): number => {
+    const tierDef = TIERS.find((t) => t.key === tier);
+    const top = tierDef?.ratingMax ?? RATING_MAX;
+    const bottom = tierDef?.ratingMin ?? RATING_MIN;
+    const items = tierBoard.byTier[tier].map((it) => it.id).filter((id) => id !== draggedId);
+    if (items.length === 0) return Math.round((top + bottom) / 2);
+
+    const targetEl = (document.elementFromPoint(e.clientX, e.clientY) as Element | null)?.closest("[data-tier-card-id]");
+    const targetId = targetEl?.getAttribute("data-tier-card-id");
+    let insertAt = items.length;
+    if (targetEl && targetId && items.includes(targetId)) {
+      const rect = targetEl.getBoundingClientRect();
+      const x = (e.clientX - rect.left) / rect.width;
+      if (x > 0.25 && x < 0.75) return ratingOf(targetId);
+      insertAt = items.indexOf(targetId) + (x >= 0.75 ? 1 : 0);
+    }
+    const upper = insertAt > 0 ? ratingOf(items[insertAt - 1]) : top;
+    const lower = insertAt < items.length ? ratingOf(items[insertAt]) : bottom;
+    return Math.round((upper + lower) / 2);
   };
 
   const totalCount = ITEMS.length;
@@ -345,10 +462,16 @@ export default function MarvelMultiverseWatchlist() {
         data-testid={`tier-${item.id}`}
         data-tier-card-id={item.id}
         className={`mmw-card-item mmw-card-item--tier${draggingId === item.id ? " mmw-card-item--dragging" : ""}`}
-        title={item.title}
+        title={`${item.title} — kliknij, żeby wpisać ocenę`}
         draggable
         onDragStart={(e) => handleDragStart(e, item.id)}
         onDragEnd={handleDragEnd}
+        onClick={() => openRatingPrompt(item)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") openRatingPrompt(item);
+        }}
       >
         <div className="mmw-poster-slot">
           {posterUrl ? (
@@ -362,12 +485,18 @@ export default function MarvelMultiverseWatchlist() {
             <button
               type="button"
               className="mmw-tier-remove-btn"
-              onClick={() => tierItem(item.id, null)}
+              onClick={(e) => {
+                e.stopPropagation();
+                tierItem(item.id, null);
+              }}
               aria-label={`Remove ${item.title} from tier`}
               title="Move back to Unranked"
             >
               <IconX style={ICON_STYLE} />
             </button>
+          )}
+          {tiers[item.id] && tiers[item.id] !== "best" && (
+            <span className="mmw-rating-badge">{formatRating(ratingOf(item.id))}</span>
           )}
         </div>
         <div className="mmw-card-title-strip">
@@ -491,11 +620,15 @@ export default function MarvelMultiverseWatchlist() {
         {/* Section 3: Movie Grid / Tier List */}
         <div className={`mmw-grid-col${activeTab === "tier-list" ? " mmw-grid-col--tier" : ""}`}>
           {activeTab === "survey" ? (
-            <MarvelSurvey watched={watched} tiers={tiers} orders={orders} posters={posters} />
+            <MarvelSurvey watched={watched} tiers={tiers} orders={orders} ratings={ratings} posters={posters} />
           ) : activeTab === "stats" ? (
             <MarvelStats watched={watched} posters={posters} />
           ) : activeTab === "tier-list" ? (
             <>
+              <p className="mmw-tier-hint">
+                Kliknij film, żeby wpisać ocenę 1–10 — sam trafi do właściwego tieru. Upuszczony między dwa filmy dostaje
+                ocenę pośrodku, upuszczony na film — taką samą.
+              </p>
               {TIERS.map((tierDef) => {
                 const items = tierBoard.byTier[tierDef.key];
                 return (
@@ -676,6 +809,48 @@ export default function MarvelMultiverseWatchlist() {
           )}
         </div>
       </div>
+
+      {ratingPrompt && (
+        <div className="mmw-modal-overlay" onClick={() => setRatingPrompt(null)}>
+          <div className="mmw-modal" onClick={(e) => e.stopPropagation()}>
+            <h4 className="mmw-modal-title">Ocena: {ratingPrompt.item.title}</h4>
+            <p className="mmw-modal-text">Wpisz ocenę od 1 do 10 (np. 9.4).</p>
+            <input
+              type="text"
+              inputMode="decimal"
+              className="mmw-modal-input"
+              value={ratingPrompt.text}
+              autoFocus
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => {
+                setRatingPrompt({ ...ratingPrompt, text: e.target.value });
+                setRatingError(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") confirmRating();
+                if (e.key === "Escape") setRatingPrompt(null);
+              }}
+            />
+            {ratingError ? (
+              <p className="mmw-modal-error">Ocena musi być liczbą od 1 do 10.</p>
+            ) : (
+              parseRating(ratingPrompt.text) !== null && (
+                <p className="mmw-modal-text mmw-modal-text--hint">
+                  Trafi do tieru {TIERS.find((t) => t.key === tierForRating(parseRating(ratingPrompt.text)!))?.label}.
+                </p>
+              )
+            )}
+            <div className="mmw-modal-actions">
+              <button type="button" className="mmw-modal-btn mmw-modal-btn--cancel" onClick={() => setRatingPrompt(null)}>
+                Anuluj
+              </button>
+              <button type="button" className="mmw-modal-btn mmw-modal-btn--confirm" onClick={confirmRating}>
+                Zapisz
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pendingWatchItem && (
         <div className="mmw-modal-overlay" onClick={cancelPendingWatch}>
@@ -1193,6 +1368,36 @@ const CSS = `
 
 .mmw-card-item--dragging {
   opacity: 0.4;
+}
+
+.mmw-rating-badge {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 0.05rem 0.35rem;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.mmw-card-item--tier {
+  cursor: pointer;
+}
+
+.mmw-tier-hint {
+  margin: 0 0 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--mmw-text-secondary);
+}
+
+.mmw-modal-text--hint {
+  margin-top: 0.4rem;
+  font-size: 0.78rem;
 }
 
 .mmw-tier-remove-btn {
